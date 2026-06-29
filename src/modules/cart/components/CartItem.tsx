@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { formatPrice } from "@/lib/utils";
 
 import { CartLineItem } from "../types";
@@ -10,9 +11,11 @@ export function CartItem({ item }: { item: CartLineItem }) {
 
   return (
     <div className="flex items-center gap-3 py-3">
-      <img
+      <Image
         src={item.image}
         alt={item.name}
+        width={56}
+        height={56}
         className="size-14 shrink-0 rounded-lg object-cover"
       />
 

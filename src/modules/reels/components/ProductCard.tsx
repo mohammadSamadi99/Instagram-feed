@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { formatPrice } from "@/lib/utils";
 import { useAddToCart, useCart } from "@/modules/cart";
 import { Button } from "@/components/ui";
@@ -16,10 +17,11 @@ export function ProductCard({ product }: { product: Product }) {
 
   return (
     <div className="flex items-center gap-3 rounded-card border border-border/60 bg-surface/80 p-2.5 backdrop-blur">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
+      <Image
         src={product.image}
         alt={product.name}
+        width={48}
+        height={48}
         className="size-12 shrink-0 rounded-lg object-cover"
       />
 

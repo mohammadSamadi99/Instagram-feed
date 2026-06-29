@@ -1,78 +1,163 @@
 # Reels Commerce Feed
 
 A production-minded, TikTok-style vertical reels feed with integrated commerce,
-built with Next.js 16 + TypeScript. The brief is small, but I structured it as
-the seed of a real product: the kind of architecture I'd want if the app kept
-growing. Where I made tradeoffs for the deadline, I've called them out at the end
-rather than hiding them.
+built with **Next.js 16 + TypeScript**. The brief is small, but it's structured
+as the seed of a real product — the architecture is what I'd want if the app
+kept growing. Where I made a deliberate trade-off, it's called out rather than
+hidden, because the brief explicitly asks for _architecture, trade-offs, and
+decisions_.
+
+---
 
 ## Run it
 
 ```bash
 pnpm install
-pnpm run dev      # http://localhost:3000
-pnpm run build    # production build (Turbopack + React Compiler)
+pnpm dev        # http://localhost:3000
+pnpm build      # production build (Turbopack + React Compiler)
+pnpm lint       # ESLint 9 (flat config, eslint-config-next)
 ```
 
 No backend or env setup required — the mock API ships as Next route handlers.
 
-## Stack & why
+---
 
-- **Next.js 16 (App Router) + TypeScript (strict)** — RSC, edge-cacheable route
-  handlers, and streaming are exactly the primitives the "scale to millions"
-  question needs (see _Scaling_). Strict mode because a typed data layer is most
-  of the value.
-- **TanStack Query** — owns all **server state** (the feed): caching, request
-  dedup, retries, pagination. Components never hand-roll fetch/cache logic.
-- **TanStack Virtual** — the feed is windowed so we never mount 50+ full-screen
-  containers.
-- **Redux Toolkit** — owns **client state** (the cart), and here it's justified
-  by need, not demonstration: the cart is reducer-shaped logic read in many
-  disconnected places, with clean seams for persistence and optimistic updates.
-- **Tailwind CSS v4** — a deliberate design system via `@theme` tokens.
-- **React Compiler (stable in Next 16)** — auto-memoization; see _Performance_.
+## Stack
+
+| Concern        | Choice                        | Why                                                                                                   |
+| -------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Framework      | Next.js 16 (App Router)       | RSC, edge-cacheable route handlers, streaming — the primitives the "scale to millions" question needs |
+| Language       | TypeScript (strict)           | A typed data layer is most of the value                                                               |
+| Server state   | TanStack Query                | Caching, request dedup, retries, pagination                                                           |
+| List windowing | TanStack Virtual              | Never mount 50+ full-screen containers                                                                |
+| Client state   | Redux Toolkit                 | The cart: reducer-shaped logic, read in many places                                                   |
+| UI primitives  | Radix UI (Dialog, Toast)      | Accessible overlays I own and style, no runtime lock-in                                               |
+| Styling        | Tailwind CSS v4               | A deliberate design-token system via `@theme`                                                         |
+| Compiler       | React Compiler (stable)       | Auto-memoization; see _Performance_                                                                   |
+| Linting        | ESLint 9 + eslint-config-next | Enforced consistency and Next/React best practices                                                    |
+
+---
 
 ## Architecture
 
 ### Feature-module structure
 
-Organized **by feature, not by file type** — everything for one capability lives
-together, so the app scales by adding modules rather than growing parallel
-`components/`, `hooks/`, `slices/` folders.
+Organized **by feature, not by file type**. Everything for one capability lives
+together, so the app scales by adding modules instead of growing parallel
+`components/` / `hooks/` / `slices/` trees.
 
 ```
 src/
-  app/         composition root — layout, providers, pages, mock API routes
+  app/                  composition root — layout, providers, pages, mock API
+    api/reels/route.ts  GET /api/reels?cursor=&limit=  (cacheable feed)
+    api/cart/route.ts   POST /api/cart  (~12% failure → exercises rollback)
   modules/
-    reels/     feed: query hook, active-detection, media-window, components
-    cart/      slice, persistence middleware, selectors, hooks, components
-  components/  shared primitives (states, icons, toast)
-  layouts/     AppShell — header, cart badge, drawer
-  lib/         cross-cutting infra: http facade, store, formatting
+    reels/              the feed capability
+      components/        ReelFeed, ReelItem, ReelVideo, ReelActions,
+                         ProductCard, CommentDrawer
+      hooks/             useReelsFeed, useActiveReel, useVideoWindow
+      requests.ts        transport boundary (unwraps the API envelope)
+      types.ts           Reel, Product, ReelsPage, Comment
+      constants.ts       feed tuning + mock comment pool
+      index.ts           public surface (barrel)
+    cart/               the cart capability
+      cartSlice.ts       add / remove / setQuantity / clear / hydrate
+      cartMiddleware.ts  debounced localStorage persistence
+      selectors.ts       memoized: items, count, total
+      hooks/             useCart (facade), useAddToCart (optimistic)
+      requests.ts        cart transport (kept separate from reels)
+      components/         CartBadge, CartDrawer, CartItem
+      types.ts           CartProduct, CartLineItem, CartState
+      index.ts           public surface (barrel)
+  components/
+    ui/                  reusable primitives: Button, IconButton, Input,
+                         Sheet (Radix), Spinner
+    icons/               Heart, Comment, Share, Cart
+    ErrorBoundary.tsx    catches render errors below the shell
+    Toast.tsx            app-wide notifications (Radix Toast)
+  layouts/AppShell.tsx   header + cart badge + drawer host
+  lib/
+    http/                typed fetch facade (single transport boundary)
+    store/               configureStore, typed hooks
+    hooks/               cross-cutting: useSwipeDown (drag-to-dismiss)
+    utils/               price formatting, helpers
 ```
 
 Each module exposes a **public surface through a barrel (`index.ts`)**. Pages
-compose modules; modules never depend on pages. That one-directional dependency
-keeps coupling low as the app grows.
+and the shell compose modules; modules never import from pages, and the two
+feature modules never import each other's internals. That one-directional
+dependency graph is what keeps coupling low as the app grows.
 
-### State partitioned by its nature
+### Separation of concerns
+
+The codebase is layered so each file has one reason to change:
+
+- **Transport** (`lib/http`) — the only place that touches `fetch`. Knows about
+  HTTP, knows nothing about the domain.
+- **Requests** (`modules/*/requests.ts`) — knows endpoints and the response
+  envelope; unwraps it so the rest of the app sees clean domain models. Knows
+  nothing about React.
+- **Hooks** (`modules/*/hooks`) — own data fetching, caching, and derived state.
+  This is where server/client state lives.
+- **Components** — presentational. They receive clean models and callbacks and
+  render. The container/presentational split is explicit: `ReelFeed` wires the
+  data and windowing; `ReelItem` / `ReelVideo` just render what they're given.
+
+The data flow is one direction: `component → hook → request → http → fetch`.
+
+### Coupling & cohesion — the decisions
+
+This was a primary design focus, not an afterthought:
+
+- **High cohesion inside modules.** A reader who opens `modules/cart` finds the
+  slice, its persistence, its selectors, its hooks, and its components in one
+  place — everything that changes together lives together.
+- **Low coupling between modules.** `reels` and `cart` communicate only through
+  typed public barrels and the Redux store; neither reaches into the other's
+  files. You could delete `reels` and `cart` would still compile.
+- **Stable shared kernel.** `lib/` and `components/ui` are the dependencies
+  everything leans on, so they're kept small, generic, and domain-free. A
+  primitive like `Button` knows nothing about reels or carts.
+- **Dependency direction is enforced by structure**, not convention alone:
+  feature → shared kernel → framework. Nothing points back up.
+
+### Lumper / splitter hybrid
+
+A deliberate middle path rather than dogma in either direction:
+
+- **Split** where a unit has a single clear responsibility and is reused or
+  tested in isolation — the three reel hooks (`useReelsFeed`, `useActiveReel`,
+  `useVideoWindow`) are separate because each answers one question (what data?
+  which reel is active? which videos get a real element?). Same for the UI
+  primitives and the icon set.
+- **Lump** where splitting would only scatter tightly-coupled logic — `ReelItem`
+  keeps its gesture handling (single-tap pause, double-tap like, heart-flash) in
+  one component because that state is meaningless apart from the item it drives.
+  The cart slice keeps all its reducers together because they share one shape.
+
+The rule of thumb applied throughout: _split on responsibility, lump on
+cohesion._ A hook that does one thing gets its own file; state that only makes
+sense together stays together.
+
+---
+
+## State management — the deliberate partition
 
 State isn't one thing, so it doesn't live in one place:
 
-- **Server state → TanStack Query.** The paginated feed. Cached, deduped, retried.
-- **Client state → Redux.** The cart only. Server data never enters Redux.
-- **Ephemeral UI state → local component state.** The active reel index lives in
-  the feed, driven by an IntersectionObserver — it doesn't belong in a global store.
+| State                                      | Home                                   | Why                                                                                                                                                  |
+| ------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reels feed (paginated)                     | **TanStack Query**                     | Remote data: cached, deduped, retried; identical for everyone, so it's cacheable                                                                     |
+| Cart (items, qty, totals)                  | **Redux Toolkit**                      | Real client state, reducer-shaped, read in many disconnected places (product card, header badge, drawer) → answers the brief's "avoid prop drilling" |
+| Active reel index                          | **Local state** (IntersectionObserver) | Ephemeral UI — doesn't belong in a global store                                                                                                      |
+| Per-reel UI (paused, liked, comments open) | **Local state in `ReelItem`**          | Scoped to one item; lifting it would add coupling for nothing                                                                                        |
 
-### Layered data flow
+Redux is scoped to client state only — server data never enters the store, which
+is what keeps the feed cacheable. The "global store is justified by need" here:
+the cart genuinely is reducer-shaped logic consumed in several places, unlike a
+store added just to demonstrate one.
 
-```
-component → query hook → request fn → http facade → fetch
-```
-
-The messy parts are contained at the edges: `lib/http` is a thin typed facade
-over `fetch`; `modules/reels/requests.ts` is the transport boundary that unwraps
-the API envelope. Components only ever see clean domain models.
+---
 
 ## The hard parts
 
@@ -81,125 +166,331 @@ the API envelope. Components only ever see clean domain models.
 A single `IntersectionObserver` watches every mounted item. Detection is
 **threshold + ratio based, not scroll-math based**, so it's correct at the top
 and bottom boundaries with no off-by-one. When several items report intersecting
-during a fast flick, the one with the highest intersection ratio (closest to
-filling the viewport) wins. Updates are `requestAnimationFrame`-guarded so a
-scroll burst doesn't thrash React state.
+during a fast flick, the highest intersection ratio wins (the one closest to
+filling the viewport). Updates are `requestAnimationFrame`-guarded so a scroll
+burst doesn't thrash React state, and the observer's recompute has no `activeIndex`
+dependency, so it isn't torn down and rebuilt on every scroll step.
 
-### Video memory: two nested windows
+### Video memory & playback strategy
 
-This is the core insight. **List virtualization and video memory are two
-different problems.**
+This is the core of the project, and the playback rules are layered:
+
+**Two nested windows.** List virtualization and video memory are different
+problems:
 
 - The **virtualization window** (TanStack Virtual, small overscan) controls which
   _containers_ are in the DOM.
 - A tighter **media window** (`useVideoWindow`, `active ± 1`) controls which of
-  those containers get a real `<video>` element with a `src`. Everything else
-  renders a poster `<img>` — no buffering, no memory.
+  those containers get a real `<video>` with a `src`. Everything else renders a
+  poster image — no buffering, no memory. So mounted `<video>` elements stay at
+  ~3 regardless of feed length, and memory is **O(window), not O(feed)**.
 
-So mounted `<video>` elements stay at ~3 regardless of feed length, and only the
-active one plays. Memory is **O(window), not O(feed)** — the answer to "50+ items"
-and "millions of users".
+**Playback is the single source of truth in `ReelVideo`.** A video plays only
+when it is `active && !paused && !interrupted`:
+
+- **One at a time** — only the active reel plays; neighbours preload (`preload`
+  role) but stay paused and reset to `currentTime = 0`.
+- **Pause on tab blur** — a `visibilitychange` listener pauses the video when the
+  browser tab is hidden and resumes it (if it should play) when focus returns, so
+  we never burn CPU/battery playing into a hidden tab.
+- **Manual pause** — a single tap toggles pause and shows a play overlay.
+- **Silent interruption** — when the comment drawer opens over a reel, the video
+  pauses _without_ the overlay (it's interrupted, not user-paused), and resumes
+  on close.
+- **Graceful failure** — if a clip fails to load, the slot falls back to its
+  poster image instead of a black frame.
+
+### Gestures (`ReelItem` + `useSwipeDown`)
+
+- **Single vs double tap** are disambiguated with a timer: a single tap waits the
+  double-tap window before committing to "pause", and a double-tap cancels that
+  pending pause, toggles the like, and fires a positioned heart-flash animation.
+- **Drag-to-dismiss** sheets (`useSwipeDown`) animate the panel transform
+  directly via refs — no React re-renders during the drag, so it stays smooth —
+  and either slide off-screen past the threshold or spring back.
 
 ### Data fetching
 
-`useInfiniteQuery` with cursor-based pagination. Caching and request dedup come
-from Query (same key in-flight = one request). The "load next page" trigger fires
-when the active reel nears the end and is **guarded** (`hasNextPage` +
+`useInfiniteQuery` with cursor pagination. Caching and request dedup come from
+Query (same key in-flight = one request). The "load next page" trigger fires when
+the active reel nears the end and is **guarded** (`hasNextPage` +
 `!isFetchingNextPage`) so a fast scroll can't fire duplicate `fetchNextPage`
-calls. Race handling here is last-write-wins by query key; true request
-_cancellation_ would mean wiring `AbortSignal` through the `queryFn`, which an
-append-only paginated feed doesn't need.
+calls. Race handling is last-write-wins by query key; true request _cancellation_
+would mean wiring `AbortSignal` through the `queryFn`, which an append-only feed
+doesn't need.
 
-### Optimistic cart with rollback
+### Optimistic cart with precise rollback (`useAddToCart`)
 
-`useAddToCart` dispatches the cart update immediately (instant UI), then confirms
-with the mock API. On failure it rolls the item back and surfaces a toast. The
-mock `POST /api/cart` fails ~12% of the time so this path is actually
-exercisable. The reel "like" reuses the same optimistic muscle.
+The cart updates immediately (instant UI), then confirms with the mock API. On
+failure it rolls back to the _exact_ pre-call state — it snapshots the previous
+quantity first, so an item that was already in the cart is restored to its prior
+quantity rather than removed outright. The mock `POST /api/cart` fails ~12% of
+the time so this path is actually exercisable.
 
-### Cart persistence
+### Persistence
 
 `localStorage` is the durable source of truth; the store is hydrated from it at
 boot and a debounced subscribe-middleware writes changes back. Swapping in a real
-cart API later touches only the thunk — the UI and reducers don't change.
+cart API later touches only the request/thunk layer — the UI and reducers don't
+change.
+
+---
 
 ## Performance
 
 - **Virtualization** for the feed; **media window** for video memory.
 - **React Compiler (stable, enabled)** handles component memoization with zero
-  manual code. The story is "the compiler memoizes; I reach for manual
-  memoization only where it can't" — e.g. referential stability across the store
-  boundary. Cart reads go through **memoized selectors**, so a cart-badge update
+  manual code. The intent: let the compiler memoize; reach for manual
+  memoization only where it can't help (referential stability across the store
+  boundary). Cart reads go through **memoized selectors**, so a cart-badge update
   doesn't ripple into the feed.
-- Tradeoff worth noting: enabling the React Compiler forces a Babel pass, so
-  builds are slightly slower than pure Turbopack. For this app that's a fine
-  trade for the cleaner, memo-free component code.
+- **`next/image` posters** with `fill` + `sizes="100vw"` so off-window slots are
+  cheap.
+- **CDN-side video sizing** — clip URLs carry a Cloudinary transform
+  (`q_auto,w_480,du_8`): content-aware quality, 480px wide, trimmed to 8s. Video
+  sizing is a delivery concern, not a frontend one.
+- Trade-off noted: enabling the React Compiler forces a Babel pass, so builds are
+  slightly slower than pure Turbopack — a fine trade for memo-free component code.
+
+---
 
 ## Design system
 
-Tailwind v4 `@theme` tokens describe **the UI** (`primary`, `surface`,
-`success`, `danger`, `muted`, …) — never business concepts. Domain meaning maps
-onto these system tokens **in the feature layer** (e.g. "out of stock" → `muted`
-in `ProductCard`), so the design system stays domain-agnostic and reusable.
+Tailwind v4 `@theme` tokens describe **the UI** (`primary`, `surface`, `ink`,
+`muted`, etc.) — never business concepts. Domain meaning maps onto these tokens
+**in the feature layer** (e.g. "out of stock" → `muted` in `ProductCard`), so the
+design system stays domain-agnostic and reusable. (Design tokens describe the
+system; business meaning maps onto them in the domain layer.)
+
+---
 
 ## Mock data
 
-Reels come from `GET /api/reels?cursor=&limit=`, returning a `{ data, nextCursor }`
-envelope with a deterministic 60-item dataset (every 7th product is out of stock,
-so that state is visible immediately). The response sets
-`Cache-Control: public, s-maxage=60, stale-while-revalidate=300`.
+`GET /api/reels?cursor=&limit=` returns a `{ data, nextCursor }` envelope with a
+deterministic 60-item dataset (every 7th product is out of stock, so that state is
+visible immediately). The response sets
+`Cache-Control: public, s-maxage=60, stale-while-revalidate=300` to demonstrate
+the read path being cacheable.
 
 Videos are served from Cloudinary's public demo CDN — a varied pool of distinct
-clips cycled across all reels. A CDN-backed host avoids the CORS/403 failures of
-ad-hoc test buckets and supports Range requests for seeking/preloading. Each URL
-carries a CDN transform (`q_auto,w_480,du_8`) so clips are delivered small and
-fast — content-aware quality, 480px wide, trimmed to 8s (reels loop anyway).
-Video sizing is a CDN concern, not a frontend one: the same source serves a light
-480p loop here and full quality elsewhere. If a clip fails to load, that slot
-gracefully falls back to its poster image.
+clips cycled across reels, each with the transform above so they load small and
+fast. A CDN-backed host avoids the CORS/403 failures of ad-hoc test buckets and
+supports Range requests. Comments are a mocked pool surfaced in the comment
+drawer (no comments backend — deliberate scope).
 
-Note: `q_auto` optimizes the _content_, it does not measure bandwidth. True
-network-adaptive delivery is adaptive bitrate streaming (HLS via Cloudinary's
-`sp_auto` streaming profile + an `.m3u8` URL and an hls.js player) — that's the
-"adaptive bitrate" mechanism referenced in _Scaling_, and the natural next
-increment if the feed needed to adapt to connection speed in real time.
+---
 
-## Scaling to millions of users
+## Architecture, trade-offs, and decisions
 
-Framing: **reads dominate and reads are cacheable.** Push them to the edge; keep
-origin compute for the small dynamic surface (cart, personalization).
+_(The section the brief asks for, gathered in one place.)_
 
-- **The feed barely hits origin.** The shell renders as an RSC; feed data is
-  served from cacheable route handlers. Page 1 is identical bytes for ~everyone,
-  so at scale it's a CDN cache hit, not a query. (The modern Next 16 path is
-  Cache Components / `use cache` with `cacheLife` profiles; the `Cache-Control`
-  header here demonstrates the same idea with the simplest mechanism.)
-- **Video is the real cost, and it's the CDN's job.** Clips served via CDN with
-  adaptive bitrate (HLS/DASH). The client media window bounds per-user buffering
-  to ~3 clips regardless of feed length.
-- **Next levers:** RSC (less JS shipped ×1M devices), streaming SSR + Suspense,
-  edge runtime for read APIs, ISR/`revalidate`.
-- **Where it stops being a frontend problem:** personalized ranking →
-  recommendation service + Redis behind the API; cart/checkout → the genuinely
-  dynamic per-user write path, a small fraction of traffic that scales
-  independently; likes/views → fire-and-forget to a queue, eventually consistent.
+**Decisions I'd defend:**
 
-## Decisions under the deadline (what I'd do with more time)
+1. **Redux for the cart, Query for the feed.** The partition keeps server data
+   cacheable and the cart logic where reducers and middleware shine. Putting feed
+   data in Redux would have been the easy default and the wrong one — it would
+   make every user's feed a private, uncacheable copy.
+2. **Two nested windows for video.** Virtualization alone doesn't bound video
+   memory; the separate media window does. This is the difference between "I added
+   virtualization" and "per-user memory is bounded regardless of feed length."
+3. **IntersectionObserver over scroll math** for active detection — robust at
+   boundaries, no manual thresholds to babysit.
+4. **Radix primitives, styled by me**, instead of hand-rolled overlays — I get
+   focus-trapping, escape-to-close, and ARIA correctness for the drawer/toast for
+   free, and keep ownership of the styling. Hand-built work stays on the parts
+   being evaluated (feed, video, gestures).
+5. **Lumper/splitter hybrid** — split on responsibility, lump on cohesion, rather
+   than maximizing either file count or file size.
 
-Built to be good, not just complete — but scoped honestly:
+**Trade-offs I made consciously:**
 
-- **shadcn/ui for commodity chrome.** I hand-built the cart drawer and toasts.
-  In a longer pass I'd swap them for shadcn's Radix-based `Sheet`/`Toast` for
-  battle-tested focus-trapping and a11y, keeping the hand-built work on the parts
-  being evaluated (feed, video, active-detection).
-- **Comments & share are mocked** (toasts, not a backend) — deliberate scope per
-  the brief's "engineering thinking over feature completeness".
-- **Deep links.** A `/reel/[id]` route would make individual reels shareable;
-  I left the active reel out of the URL because a feed that rewrites the URL on
-  every scroll is the wrong UX.
-- **Richer error differentiation** and a fuller accessibility pass (the drawer is
-  modal + Escape-closable; a complete pass would add focus-trapping and roving
-  focus on the action rail).
+- **Comments are mocked** (a pool + drawer, no backend) — the brief values
+  engineering thinking over feature completeness, so I spent the budget on the
+  feed/video/cart core.
+- **No request cancellation** on the feed query — unnecessary for append-only
+  pagination; I'd add `AbortSignal` only if requests were cancellable/expensive.
+- **React Compiler's Babel pass** trades a little build speed for cleaner,
+  memo-free components.
+- **No automated tests** in this pass — a deliberate scope decision; the
+  highest-value targets if added would be the cart reducer (clamping, dedupe,
+  totals) and the media-window/active-index logic, since they're pure.
 
-None of these are missing by accident — they're the next increments, traded
-against time, on top of a structure that's ready for them.
+**What I'd do next:** a `/reel/[id]` route for shareable deep links (kept the
+active reel out of the URL because a feed that rewrites the URL on every scroll is
+the wrong UX), richer error differentiation, and a fuller a11y pass on the action
+rail.
+
+---
+
+## Scaling to millions of users — strategy & how this codebase grows into it
+
+The framing: **reads dominate and reads are cacheable.** Push them to the edge;
+keep origin compute for the small dynamic surface (cart, personalization). The
+architecture is shaped so that scaling is mostly a delivery/backend problem, not
+a frontend rewrite — and the parts the frontend _can't_ solve are named precisely.
+
+**1. The feed barely hits origin.**
+The shell renders as a React Server Component; feed-data route handlers are
+cacheable (the `Cache-Control` header here demonstrates the idea; the modern
+Next 16 path is Cache Components / `use cache` with `cacheLife` profiles). Page 1
+is identical bytes for ~everyone, so at scale it's a CDN cache hit, not a query.
+_This codebase is already shaped for it:_ feed state lives in Query, never in
+Redux, so it stays cacheable; the transport facade means swapping the mock route
+for an edge-cached API is a one-boundary change.
+
+**1b. The first reels are prerendered and cached for instant first paint.**
+The single biggest perceived-performance lever at consumer scale is the _cold
+start_ — what the user sees in the first few hundred milliseconds. The first
+page of reels (the only content above the fold on load) should not be fetched
+client-side after hydration; it should be **prerendered into the initial document
+and served from the edge**, so the first reel's poster and product are painted
+before any JS runs. Concretely:
+
+- Render the first page on the server (RSC / `use cache`) and **hydrate
+  TanStack Query with that data** (`HydrationBoundary` + a dehydrated state), so
+  the client `useInfiniteQuery` starts with page 1 already in cache — no initial
+  fetch, no loading spinner on the very first screen.
+- Because page 1 is identical for ~everyone, that prerendered payload is itself
+  **cached at the edge with ISR/`revalidate`** (or `stale-while-revalidate`), so
+  it's regenerated on an interval, not per request. A million cold starts share
+  one cached document.
+- **Preconnect / preload the first video and posters** — emit `<link rel="preconnect">`
+  to the video CDN and preload the active clip's first bytes and the first poster
+  in the initial HTML, so playback can begin the instant the reel is active
+  instead of after a round-trip discovers the URL.
+
+The result: the first reel is visible essentially immediately and plays without a
+visible buffer, while subsequent pages stream in via the existing infinite query.
+_This codebase is shaped for it:_ the feed already flows through one query hook
+and a transport facade, so moving page 1 to a prerendered, edge-cached,
+Query-hydrated source is a change at that single seam — `ReelFeed` and the
+components don't change at all.
+
+**2. Video is the real cost, and it's the CDN's job.**
+Clips would be served via CDN with adaptive bitrate (HLS/DASH) from edge PoPs.
+_The client is already designed for it:_ the media window bounds per-user
+buffering to ~3 clips regardless of feed length, and `MEDIA_WINDOW_RADIUS` is the
+single knob that trades smoothness for bandwidth. `q_auto` optimizes content but
+does not measure bandwidth — true network-adaptive delivery is the next increment
+(Cloudinary `sp_auto` + an `.m3u8` URL + an hls.js player).
+
+**3. Engagement writes scale independently.**
+Likes/views become fire-and-forget into a queue, batched and eventually
+consistent — the synchronous DB write is what melts under load, not the client.
+_The client side already fits:_ the optimistic-update-with-rollback pattern
+(used for the cart, and for the like toggle) is exactly the right client model;
+only the server changes.
+
+**4. Pagination stays cheap.**
+Cursor pagination already avoids deep-`OFFSET` cost; at scale this becomes keyset
+pagination against an index, or a precomputed feed served from Redis. _No client
+change_ — the cursor contract is unchanged.
+
+**5. Where it stops being a frontend problem (named honestly).**
+Personalized ranking is the one thing that breaks naive caching — a per-user
+ordering can't be a global cache hit. The answer is a hybrid: cache the candidate
+pool and ranking model at the edge, personalize only the _ordering_, so you
+re-sort cached items rather than regenerate content per user. That's a
+recommendation-service + Redis concern behind the API, out of scope for the
+frontend but where the module boundaries pay off: only the `reels` request layer
+would change, because `reels` and `cart` are decoupled and the feed's data source
+is isolated behind the facade.
+
+**How the structure supports all of this:** the state partition keeps reads
+cacheable, the two nested windows bound per-user cost, the transport facade
+isolates the data source, and the one-directional module graph means the
+dynamic parts can be made dynamic without touching the rest.
+
+---
+
+## What I'd add with more time (and the reasoning behind each)
+
+These were scoped out for the deadline, not overlooked. Each is a deliberate
+investment I'd make as the app and team grow, with a clear trigger for _when_
+it's worth the cost.
+
+### A first-class theming system
+
+Today the design tokens live in a Tailwind v4 `@theme` block — the right
+foundation, but single-themed. The next step is a **runtime-switchable theme
+layer**: tokens defined as CSS custom properties on a `data-theme` (or
+`prefers-color-scheme`) scope, with semantic tokens (`--color-surface`,
+`--color-ink`) resolving to different primitive ramps per theme. That gives
+smooth light/dark and brand-theming **without re-rendering React** — the switch
+is a single attribute on the root, the browser repaints, and `transition` on the
+color properties makes it animate. The discipline that makes this cheap is
+already in place: components consume _semantic_ tokens, never raw colors, so
+adding a theme means adding a token map, not touching components. I'd also gate
+it behind `prefers-reduced-motion` and persist the choice the same way the cart
+is persisted (localStorage, hydrated at boot).
+
+_Trigger:_ the moment a second theme (dark mode, or a brand variant) is needed —
+the architecture is ready, it's purely additive.
+
+### Storybook for the UI layer
+
+The `components/ui` primitives (Button, IconButton, Input, Sheet, Spinner) and
+the icon set are already isolated and domain-free, which is exactly what makes
+them **Storybook-ready**. I'd add stories per primitive covering each variant and
+state (loading, disabled, error), which buys three things at once: a living visual
+catalog the whole team designs against, isolated development without booting the
+full app, and a natural home for **interaction and accessibility testing**
+(`@storybook/test`, axe checks) on the components most likely to regress. It also
+becomes the contract surface for the extraction below.
+
+_Trigger:_ more than one or two people touching shared UI, or the primitive count
+growing past what one person holds in their head.
+
+### Extracting the design system into its own package
+
+In a large or multi-app organization I prefer the UI layer to live **outside the
+product app — a versioned package consumed like any other dependency**. The
+pattern I'd follow is the one Radix itself models: small, composable, unstyled-by
+default primitives with styling applied at the consumer, shipped as a workspace
+package (pnpm/turborepo monorepo) or a published private package. The icon set
+moves the same way — a separate `@org/icons` package, tree-shakeable, versioned
+independently — so an icon change doesn't require a product release and vice
+versa.
+
+Why this matters at scale: it forces a **real public API** on the components
+(props, not internal reach-ins), gives independent versioning and changelogs,
+lets multiple apps share one source of truth, and turns "did this UI change break
+something" into a CI question answered by the package's own Storybook + tests
+before it ever reaches a product. This codebase is already shaped for the
+extraction — `components/ui` and `components/icons` depend on nothing in
+`modules/`, so lifting them out is a move, not a rewrite.
+
+_Trigger:_ a second app (or a design-system team) appears. Before that, a single
+in-repo `components/ui` folder is the correct, lower-overhead choice — extracting
+early is premature abstraction, and naming that trade-off is part of the decision.
+
+### Stronger linting and automated quality gates
+
+The current setup is ESLint 9 (flat config) + eslint-config-next — a solid
+baseline. I'd grow it into an **enforced quality gate**:
+
+- **Import boundaries** — an `import/no-restricted-paths` (or
+  `eslint-plugin-boundaries`) rule that makes the architecture self-enforcing:
+  `modules/*` may not import from `app/*`, feature modules may not import each
+  other's internals, and only barrels are importable across module lines. The
+  dependency direction stops being a convention I have to remember and becomes a
+  build error.
+- **Accessibility** — `eslint-plugin-jsx-a11y` so a11y regressions are caught at
+  author time, not review time.
+- **Consistency & safety** — stricter TypeScript rules (`no-floating-promises`,
+  exhaustive-deps as an error), import ordering, and Prettier wired in so style
+  is never a review topic.
+- **Pre-commit + CI** — lint-staged + Husky to run lint/typecheck/test on changed
+  files locally, and the same gates in CI so nothing merges red.
+
+_Trigger:_ the import-boundary rules I'd add on day one of team growth — they're
+the cheapest way to keep the coupling/cohesion guarantees from eroding as more
+hands touch the code. The rest scales with team size.
+
+### Smaller things
+
+A `/reel/[id]` route for shareable deep links; richer error differentiation
+(network vs 4xx vs empty); a fuller a11y pass on the action rail (roving focus);
+unit tests on the pure logic (cart reducer, media-window/active-index math); and
+HLS adaptive-bitrate video via Cloudinary `sp_auto` + hls.js for true
+network-adaptive delivery.

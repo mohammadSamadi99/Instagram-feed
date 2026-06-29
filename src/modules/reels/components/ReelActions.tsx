@@ -1,7 +1,5 @@
 "use client";
 
-import { useState } from "react";
-
 import { formatCount } from "@/lib/utils";
 import {
   HeartIcon,
@@ -19,6 +17,8 @@ interface Props {
   commentCount: number;
   liked: boolean;
   onToggleLike: () => void;
+  commentsOpen: boolean;
+  onCommentsOpenChange: (open: boolean) => void;
 }
 
 export function ReelActions({
@@ -27,9 +27,10 @@ export function ReelActions({
   commentCount,
   liked,
   onToggleLike,
+  commentsOpen,
+  onCommentsOpenChange,
 }: Props) {
   const { notify } = useToast();
-  const [commentsOpen, setCommentsOpen] = useState(false);
 
   const displayLikes = likeCount + (liked ? 1 : 0);
 
@@ -47,7 +48,7 @@ export function ReelActions({
         <IconButton
           icon={<CommentIcon />}
           label={formatCount(commentCount)}
-          onClick={() => setCommentsOpen(true)}
+          onClick={() => onCommentsOpenChange(true)}
           aria-label="Comments"
         />
 
@@ -61,7 +62,7 @@ export function ReelActions({
 
       <CommentDrawer
         open={commentsOpen}
-        onClose={() => setCommentsOpen(false)}
+        onClose={() => onCommentsOpenChange(false)}
         commentCount={commentCount}
         reelId={reelId}
       />

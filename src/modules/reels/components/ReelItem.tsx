@@ -21,17 +21,25 @@ interface HeartFlash {
 
 export function ReelItem({ reel, videoRole }: Props) {
   const [liked, setLiked] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
   const [heartFlash, setHeartFlash] = useState<HeartFlash | null>(null);
   const lastTapRef = useRef(0);
   const flashKeyRef = useRef(0);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Clear any pending flash timer on unmount so we don't setState on a dead component.
   useEffect(() => {
     return () => {
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
     };
   }, []);
+
+  // Resume playback when this reel becomes active again (scroll back or first mount).
+  useEffect(() => {
+    if (videoRole === "active") setPaused(false);
+  }, [videoRole]);
 
   const toggleLike = useCallback(() => setLiked((v) => !v), []);
 
@@ -39,7 +47,15 @@ export function ReelItem({ reel, videoRole }: Props) {
     if ((e.target as HTMLElement).closest("button, a, input")) return;
 
     const now = Date.now();
-    if (now - lastTapRef.current < DOUBLE_TAP_MS) {
+    const isDoubleTap = now - lastTapRef.current < DOUBLE_TAP_MS;
+    lastTapRef.current = now;
+
+    if (isDoubleTap) {
+      // Cancel the pending single-tap action so it doesn't fire after the double-tap.
+      if (singleTapTimerRef.current) {
+        clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
       toggleLike();
       const rect = e.currentTarget.getBoundingClientRect();
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
@@ -49,8 +65,13 @@ export function ReelItem({ reel, videoRole }: Props) {
         y: e.clientY - rect.top,
       });
       flashTimerRef.current = setTimeout(() => setHeartFlash(null), 650);
+    } else {
+      // Wait the double-tap window before committing to a single-tap action.
+      singleTapTimerRef.current = setTimeout(() => {
+        singleTapTimerRef.current = null;
+        if (videoRole === "active") setPaused((p) => !p);
+      }, DOUBLE_TAP_MS);
     }
-    lastTapRef.current = now;
   }
 
   return (
@@ -62,6 +83,8 @@ export function ReelItem({ reel, videoRole }: Props) {
         videoUrl={reel.videoUrl}
         posterUrl={reel.posterUrl}
         role={videoRole}
+        paused={paused}
+        interrupted={commentsOpen}
       />
 
       {/* Legibility gradient */}
@@ -86,6 +109,8 @@ export function ReelItem({ reel, videoRole }: Props) {
           commentCount={reel.commentCount}
           liked={liked}
           onToggleLike={toggleLike}
+          commentsOpen={commentsOpen}
+          onCommentsOpenChange={setCommentsOpen}
         />
       </div>
 
