@@ -13,9 +13,9 @@ decisions_.
 
 ```bash
 pnpm install
-pnpm dev        # http://localhost:3000
-pnpm build      # production build (Turbopack + React Compiler)
-pnpm lint       # ESLint 9 (flat config, eslint-config-next)
+pnpm run dev        # http://localhost:3000
+pnpm run build      # production build (Turbopack + React Compiler)
+pnpm run lint       # ESLint 9 (flat config, eslint-config-next)
 ```
 
 No backend or env setup required — the mock API ships as Next route handlers.
